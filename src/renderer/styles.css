@@ -681,6 +681,13 @@ body.emergency #pin-overlay { z-index: 100000; }
 .wd-label { font-size: 14px; font-weight: 700; color: var(--parent-text); min-width: 100px; }
 .wd-select { background: var(--parent-bg); color: var(--parent-text); border: 1px solid var(--parent-border); border-radius: 8px; padding: 5px 10px; font-size: 13px; font-family: var(--font); cursor: pointer; }
 .wd-select:focus { outline: none; border-color: var(--foxi-orange); }
+#schedule-settings { background: var(--parent-card); border-radius: 14px; padding: 18px; margin-top: 20px; border: 1px solid var(--parent-border); }
+#schedule-settings h4 { font-size: 15px; font-weight: 800; color: var(--parent-text); margin-bottom: 6px; }
+.schedule-toggle { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--parent-text); margin: 10px 0; cursor: pointer; }
+.schedule-toggle input { width: 18px; height: 18px; accent-color: var(--foxi-orange); }
+.schedule-times { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; color: var(--parent-text); font-size: 14px; }
+.schedule-times input { background: #222; color: #eee; border: 1px solid var(--parent-border); border-radius: 8px; padding: 6px 10px; font-family: var(--font); font-size: 14px; margin-left: 6px; color-scheme: dark; }
+#schedule-save-msg { font-size: 13px; font-weight: 700; margin-top: 10px; color: #28C840; }
 #weekday-save-msg { font-size: 13px; font-weight: 700; margin-top: 10px; color: #28C840; }
 
 /* Zeitlimit-Warnung */

@@ -124,7 +124,89 @@ let timeLimitActive = false;
 // Video wieder). Jetzt wird das Webview hart geleert + stummgeschaltet und der
 // Hauptprozess lässt im gesperrten Zustand KEINE Requests der Kind-Session durch.
 function isChildLocked() {
-  return remotePaused || timeLimitActive || emergencyLock;
+  return remotePaused || timeLimitActive || scheduleActive || emergencyLock;
+}
+// Normale Sperren (ohne Notzustand): Pause, Tageslimit, Surfzeiten-Zeitplan
+function normalLockActive() {
+  return remotePaused || timeLimitActive || scheduleActive;
+}
+
+// ── SURFZEITEN (Zeitplan nach Uhrzeit) ──────────────────────────────────────
+// settings.schedule = { enabled, from: 'HH:MM', until: 'HH:MM' } = ERLAUBTES
+// Zeitfenster. Außerhalb davon sperrt FoxiBrowser wie bei einer Pause.
+// Über Mitternacht geht auch (z.B. 20:00–02:00). Eine Eltern-Freigabe (PIN am
+// Gerät oder "Freigeben" im Fernzugriff) gilt bis zum nächsten Fenster-Beginn
+// und liegt bewusst in einem EIGENEN Store-Key (scheduleOverrideUntil), weil der
+// Renderer 'settings' komplett überschreibt.
+let scheduleActive = false;
+let scheduleWarned5 = false, scheduleWarned1 = false;
+
+function parseHM(v) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || ''));
+  if (!m) return null;
+  const h = +m[1], mi = +m[2];
+  return (h < 24 && mi < 60) ? h * 60 + mi : null;
+}
+function validSchedule(sched) {
+  return !!(sched && sched.enabled && parseHM(sched.from) !== null && parseHM(sched.until) !== null
+    && parseHM(sched.from) !== parseHM(sched.until));
+}
+function minutesOfDay(d) { return d.getHours() * 60 + d.getMinutes(); }
+function isWithinAllowed(sched, d = new Date()) {
+  const from = parseHM(sched.from), until = parseHM(sched.until), now = minutesOfDay(d);
+  return from < until ? (now >= from && now < until) : (now >= from || now < until);
+}
+// Nächster Zeitpunkt (ab jetzt), an dem das erlaubte Fenster beginnt
+function nextWindowStart(sched, d = new Date()) {
+  const from = parseHM(sched.from);
+  const t = new Date(d); t.setSeconds(0, 0); t.setHours(Math.floor(from / 60), from % 60);
+  if (t <= d) t.setDate(t.getDate() + 1);
+  return t;
+}
+// Sekunden bis zum Ende des erlaubten Fensters (nur sinnvoll, wenn gerade erlaubt)
+function secondsUntilWindowEnd(sched, d = new Date()) {
+  const until = parseHM(sched.until);
+  const t = new Date(d); t.setSeconds(0, 0); t.setHours(Math.floor(until / 60), until % 60);
+  if (t <= d) t.setDate(t.getDate() + 1);
+  return Math.round((t - d) / 1000);
+}
+function computeScheduleLocked(s) {
+  const sched = (s.get('settings', {}) || {}).schedule;
+  if (!validSchedule(sched)) return false;
+  if (isWithinAllowed(sched)) return false;
+  const override = s.get('scheduleOverrideUntil', 0);
+  return !(override && Date.now() < override);
+}
+async function checkSchedule() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const s = await getStore();
+  const sched = (s.get('settings', {}) || {}).schedule;
+  const locked = computeScheduleLocked(s);
+  // Vorwarnung 5 min / 1 min vor Ende der Surfzeit (gleiches Banner wie Tageslimit)
+  if (!locked && validSchedule(sched) && isWithinAllowed(sched)) {
+    const left = secondsUntilWindowEnd(sched);
+    if (left <= 300 && left > 60 && !scheduleWarned5) { scheduleWarned5 = true; mainWindow.webContents.send('time-warning', { remainingSeconds: left }); }
+    if (left <= 60 && left > 0 && !scheduleWarned1)   { scheduleWarned1 = true; mainWindow.webContents.send('time-warning', { remainingSeconds: left }); }
+    if (left > 300) { scheduleWarned5 = false; scheduleWarned1 = false; }
+  }
+  if (locked && !scheduleActive) {
+    scheduleActive = true;
+    applyChildLock(true);
+    mainWindow.webContents.send('schedule-lock', { from: sched.from });
+  } else if (!locked && scheduleActive) {
+    scheduleActive = false;
+    if (!remotePaused && !timeLimitActive && !emergencyLock) applyChildLock(false);
+    mainWindow.webContents.send('schedule-unlock');
+  }
+}
+// Eltern-Freigabe: gilt bis zum nächsten Beginn des erlaubten Fensters
+async function overrideScheduleUntilNextWindow() {
+  const s = await getStore();
+  const sched = (s.get('settings', {}) || {}).schedule;
+  if (validSchedule(sched) && !isWithinAllowed(sched)) {
+    s.set('scheduleOverrideUntil', nextWindowStart(sched).getTime());
+  }
+  scheduleActive = false;
 }
 
 // ── NOTZUSTAND ───────────────────────────────────────────────────────────────
@@ -163,7 +245,7 @@ async function clearEmergency() {
   const settings = s.get('settings', { pin: '1234', timeLimitMinutes: 0 });
   delete settings.emergencyLock; delete settings.emergencyReason; delete settings.emergencyAt;
   s.set('settings', settings);
-  if (!remotePaused && !timeLimitActive) applyChildLock(false);
+  if (!normalLockActive()) applyChildLock(false);
   else lockSince = Date.now();
 }
 // Wächter: prüft alle 2 s, ob die Sperre wirklich greift
@@ -172,7 +254,7 @@ async function clearEmergency() {
 // der Verdacht danach weiter besteht (3 Prüfungen ≈ 6 s), folgt der Notzustand.
 let lockStrikes = 0;
 setInterval(() => {
-  if (emergencyLock || !(remotePaused || timeLimitActive) || !lockGracePassed()) { lockStrikes = 0; return; }
+  if (emergencyLock || !normalLockActive() || !lockGracePassed()) { lockStrikes = 0; return; }
   let reason = '';
   for (const wc of getChildContents()) {
     let url = '';
@@ -188,7 +270,7 @@ setInterval(() => {
   if (lockStrikes === 1) {
     applyChildLock(true);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(remotePaused ? 'remote-pause' : 'time-limit-reached');
+      mainWindow.webContents.send(remotePaused ? 'remote-pause' : scheduleActive ? 'schedule-lock' : 'time-limit-reached');
     }
   } else if (lockStrikes >= 3) {
     lockStrikes = 0;
@@ -217,8 +299,10 @@ async function getLimitMinutes() {
   const settings = s.get('settings', { pin: '1234', timeLimitMinutes: 0 });
   const todayDow   = new Date().getDay();
   const weekLimits = settings.weekdayLimits || {};
-  return (weekLimits[todayDow] !== undefined)
-    ? weekLimits[todayDow]
+  const wd = weekLimits[todayDow];
+  // -1 = "(Standard)" aus dem Fernzugriff → globales Tageslimit verwenden
+  return (wd !== undefined && wd !== null && Number(wd) >= 0)
+    ? Number(wd)
     : (settings.timeLimitMinutes || 0);
 }
 
@@ -266,7 +350,7 @@ async function checkTimeLimit() {
   }
   if (remainingSecs > 0 && timeLimitActive) {
     timeLimitActive = false;
-    if (!remotePaused && !emergencyLock) applyChildLock(false);
+    if (!remotePaused && !scheduleActive && !emergencyLock) applyChildLock(false);
   }
 }
 
@@ -419,7 +503,7 @@ async function createWindow() {
   }, 10000);
 
   // Jede Sekunde UI aktualisieren und Limit prüfen
-  setInterval(() => { checkTimeLimit(); }, 1000);
+  setInterval(() => { checkTimeLimit(); checkSchedule(); }, 1000);
 
   // Sofort beim Start
   usageStartTime = Date.now();
@@ -848,6 +932,21 @@ ${emergencyLock ? `<div style="background:#c62828;color:#fff;padding:12px 20px;f
         <button type="submit" class="save-btn" style="flex:1;min-width:120px">✓ Limit speichern</button>
         <button type="button" id="r-btn-reset" class="save-btn" style="flex:1;min-width:120px;background:#e53935">↺ Heutigen Zähler zurücksetzen</button>
       </div>
+    </form>
+  </div>
+  <div class="card">
+    <h2>🌙 Surfzeiten (Uhrzeit)</h2>
+    <p style="font-size:.8rem;color:#888;margin-bottom:12px">Nur in diesem Zeitfenster darf gesurft werden. Außerhalb geht FoxiBrowser automatisch in den Pausen-Modus (5 Min. vorher kommt eine Warnung). „Freigeben" oben hebt die Sperre bis zum nächsten Morgen auf.</p>
+    <form method="POST" action="/set-schedule">
+      <label style="display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:12px;cursor:pointer">
+        <input type="checkbox" name="enabled" value="1" ${settings.schedule && settings.schedule.enabled ? 'checked' : ''} style="width:18px;height:18px;accent-color:#FF6B35">
+        Surfzeiten aktivieren
+      </label>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+        <label style="font-size:.9rem">Erlaubt ab <input type="time" name="from" class="time-input" value="${(settings.schedule && settings.schedule.from) || '07:00'}"></label>
+        <label style="font-size:.9rem">bis <input type="time" name="until" class="time-input" value="${(settings.schedule && settings.schedule.until) || '18:00'}"></label>
+      </div>
+      <button type="submit" class="save-btn" style="margin-top:12px">💾 Surfzeiten speichern</button>
     </form>
   </div>
   <div class="card">
@@ -1321,6 +1420,7 @@ async function startRemoteServer() {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('remote-pause');
       } else if (form.action === 'resume') {
         remotePaused = false;
+        await overrideScheduleUntilNextWindow();
         if (!timeLimitActive && !emergencyLock) applyChildLock(false);
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('remote-resume');
       }
@@ -1464,7 +1564,8 @@ async function startRemoteServer() {
         usageWeek.push({ date: key, seconds: key === today ? getLiveUsedSeconds() : (usageData[key] || 0) });
       }
       const payload = {
-        paused: remotePaused,
+        paused: remotePaused || scheduleActive,
+        scheduleLocked: scheduleActive,
         emergency: emergencyLock,
         childUrl: currentChildUrl,
         childTitle: currentChildTitle,
@@ -1476,6 +1577,20 @@ async function startRemoteServer() {
       };
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(payload));
+      return;
+    }
+
+    // ── Surfzeiten (Uhrzeit-Zeitplan) speichern ─────────────────
+    if (url === '/set-schedule' && req.method === 'POST') {
+      const form = parseForm(await readBody(req));
+      const settings = store.get('settings', { pin: '1234', timeLimitMinutes: 0 });
+      const from  = parseHM(form.from)  !== null ? form.from  : '07:00';
+      const until = parseHM(form.until) !== null ? form.until : '18:00';
+      settings.schedule = { enabled: form.enabled === '1', from, until };
+      store.set('settings', settings);
+      store.delete('scheduleOverrideUntil');   // neue Regel → alte Freigabe verwerfen
+      res.writeHead(302, { Location: '/' });
+      res.end();
       return;
     }
 
@@ -1564,7 +1679,7 @@ async function startRemoteServer() {
         usageWeek.push({ date: key, seconds: key === today ? getLiveUsedSeconds() : (usageData[key] || 0) });
       }
       const favorites = store.get('favorites', []) || [];
-      const html = remoteMainHtml({ history, usageToday, usageWeek, settings, todayLimit, paused: remotePaused, childUrl: currentChildUrl, childTitle: currentChildTitle, favorites });
+      const html = remoteMainHtml({ history, usageToday, usageWeek, settings, todayLimit, paused: remotePaused || scheduleActive, childUrl: currentChildUrl, childTitle: currentChildTitle, favorites });
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
       return;
@@ -1901,13 +2016,17 @@ ipcMain.handle('get-time-status', async () => {
   // race-frei blockiert wie ein abgelaufenes Tageslimit.
   const isRemotePaused = !!settings.remotePaused;
   const isEmergency    = !!settings.emergencyLock;
+  const isSchedule     = computeScheduleLocked(s);
+  const isLimit        = limitMins > 0 && remainingSecs <= 0;
   return {
+    reason: isEmergency ? 'emergency' : isRemotePaused ? 'pause' : isSchedule ? 'schedule' : isLimit ? 'limit' : '',
+    scheduleFrom: (settings.schedule && settings.schedule.from) || '',
     limitSeconds: limitSecs,
     usedSeconds: usedSecs,
     remainingSeconds: remainingSecs,
     remotePaused: isRemotePaused,
     emergency: isEmergency,
-    blocked: isEmergency || isRemotePaused || (limitMins > 0 && remainingSecs <= 0),
+    blocked: isEmergency || isRemotePaused || isSchedule || isLimit,
   };
 });
 ipcMain.handle('get-usage-week',  async () => {
@@ -1930,13 +2049,14 @@ ipcMain.handle('reset-usage-today', async () => {
   _cachedUsedSeconds = 0;
   if (usageStartTime) usageStartTime = Date.now();
   timeLimitActive = false;
-  if (!remotePaused && !emergencyLock) applyChildLock(false);
+  if (!remotePaused && !scheduleActive && !emergencyLock) applyChildLock(false);
 });
 // Eltern geben am Gerät per PIN frei → hebt auch eine Fernzugriffs-Pause auf,
 // sonst würde der Hauptprozess weiter alle Kind-Requests blockieren.
 ipcMain.handle('unlock-child', async () => {
   remotePaused = false;
   await setRemotePausedPersisted(false);
+  await overrideScheduleUntilNextWindow();
   timeLimitActive = false;
   if (!emergencyLock) applyChildLock(false);
 });
@@ -1948,6 +2068,11 @@ ipcMain.handle('clear-emergency', async (_, pin) => {
   if (String(pin) !== String(settings.pin || '1234')) return false;
   await clearEmergency();
   return true;
+});
+// Neue Surfzeiten gespeichert → alte Eltern-Freigabe verwerfen
+ipcMain.handle('reset-schedule-override', async () => {
+  const s = await getStore();
+  s.delete('scheduleOverrideUntil');
 });
 // Renderer meldet, welche Ansicht er gerade zeigt (für den Notzustand-Wächter)
 ipcMain.on('report-view', (_, view) => { lastRendererView = String(view || ''); });

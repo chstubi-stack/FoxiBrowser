@@ -162,8 +162,31 @@ function showEmergency() {
   document.getElementById('emergency-overlay').classList.remove('hidden');
 }
 
-function showTimeLimitPage() {
+// Text der Sperrseite passend zum Grund (limit | pause | schedule)
+function setLockReason(reason, info) {
+  const icon = document.getElementById('tl-icon');
+  const title = document.getElementById('tl-title');
+  const text = document.getElementById('tl-text');
+  if (reason === 'schedule') {
+    icon.textContent = '🌙';
+    title.textContent = 'Für heute ist Schluss mit Surfen!';
+    text.textContent = (info && info.from)
+      ? `Ab ${info.from} Uhr darfst du wieder surfen. Bis dahin: Pause!`
+      : 'Jetzt ist Pause. Frag Mama oder Papa, wenn du weitersurfen möchtest.';
+  } else if (reason === 'pause') {
+    icon.textContent = '⏸️';
+    title.textContent = 'Pause!';
+    text.textContent = 'Mama oder Papa haben eine Pause eingelegt.';
+  } else {
+    icon.textContent = '⏰';
+    title.textContent = 'Die Surfzeit für heute ist vorbei!';
+    text.textContent = 'Bitte frag Mama oder Papa wenn du weitersurfen möchtest.';
+  }
+}
+
+function showTimeLimitPage(reason, info) {
   if (emergencyActive) { showEmergency(); return; }
+  if (reason) setLockReason(reason, info);
   timeLimitReached = true;
   window.foxiAPI.reportView('locked');
   hideAll();
@@ -455,7 +478,7 @@ async function applyTimeStatus() {
   try {
     const status = await window.foxiAPI.getTimeStatus();
     if (status && status.emergency) { showEmergency(); return; }
-    if (status && status.blocked)   { showTimeLimitPage(); return; }
+    if (status && status.blocked)   { showTimeLimitPage(status.reason, { from: status.scheduleFrom }); return; }
     timeLimitReached = false;
     showHome();
   } catch (_) { showHome(); }
@@ -529,7 +552,7 @@ window.foxiAPI.onTimeUpdate(data => {
   else                  timeDisplay.classList.remove('warning');
 });
 
-window.foxiAPI.onTimeLimitReached(() => showTimeLimitPage());
+window.foxiAPI.onTimeLimitReached(() => showTimeLimitPage('limit'));
 
 // ══════════════════════════════════════════════════════════════════════════
 // ELTERN-PANEL
@@ -811,6 +834,7 @@ function buildWdSelects() {
 }
 
 async function loadParentTime() {
+  loadScheduleSettings().catch(() => {});
   const settings  = await window.foxiAPI.getSettings();
   const usedSecs  = await window.foxiAPI.getUsageToday();
   const weekData  = await window.foxiAPI.getUsageWeek();
@@ -891,6 +915,34 @@ document.getElementById('btn-reset-today').addEventListener('click', async () =>
   await window.foxiAPI.resetUsageToday();
   timeLimitReached = false;
   await loadParentTime();
+});
+
+async function loadScheduleSettings() {
+  const settings = await window.foxiAPI.getSettings();
+  const sched = settings.schedule || {};
+  document.getElementById('schedule-enabled').checked = !!sched.enabled;
+  document.getElementById('schedule-from').value  = sched.from  || '07:00';
+  document.getElementById('schedule-until').value = sched.until || '18:00';
+}
+document.getElementById('btn-save-schedule').addEventListener('click', async () => {
+  const msg = document.getElementById('schedule-save-msg');
+  const from  = document.getElementById('schedule-from').value;
+  const until = document.getElementById('schedule-until').value;
+  const enabled = document.getElementById('schedule-enabled').checked;
+  if (enabled && (!from || !until || from === until)) {
+    msg.style.color = '#FF5F57';
+    msg.textContent = '⚠️ Bitte zwei unterschiedliche Uhrzeiten angeben.';
+    msg.classList.remove('hidden');
+    return;
+  }
+  const settings = await window.foxiAPI.getSettings();
+  settings.schedule = { enabled, from: from || '07:00', until: until || '18:00' };
+  await window.foxiAPI.setSettings(settings);
+  await window.foxiAPI.resetScheduleOverride();
+  msg.style.color = '';
+  msg.textContent = enabled ? `✅ Gespeichert: Surfen erlaubt von ${from} bis ${until} Uhr` : '✅ Surfzeiten ausgeschaltet';
+  msg.classList.remove('hidden');
+  setTimeout(() => msg.classList.add('hidden'), 3000);
 });
 
 document.getElementById('btn-save-weekday-limits').addEventListener('click', async () => {
@@ -1406,8 +1458,10 @@ btnCopyRemote.addEventListener('click', () => {
 // Remote-Pause/Resume vom Hauptprozess empfangen
 window.foxiAPI.onRemotePause(() => {
   timeLimitReached = true;
-  showTimeLimitPage();
+  showTimeLimitPage('pause');
 });
+window.foxiAPI.onScheduleLock(info => showTimeLimitPage('schedule', info));
+window.foxiAPI.onScheduleUnlock(() => { if (!emergencyActive) applyTimeStatus(); });
 window.foxiAPI.onRemoteResume(() => {
   // Nicht blind entsperren: Zeitlimit oder Notzustand können weiter aktiv sein
   applyTimeStatus();
@@ -1549,7 +1603,7 @@ window.foxiAPI.getTimeStatus().then(status => {
     showEmergency();
   } else if (status && status.blocked) {
     timeLimitReached = true;
-    showTimeLimitPage();
+    showTimeLimitPage(status.reason, { from: status.scheduleFrom });
   } else {
     showHome();
   }

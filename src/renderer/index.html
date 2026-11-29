@@ -94,9 +94,9 @@
   <!-- ZEIT-ABGELAUFEN-SEITE -->
   <div id="time-limit-page" class="hidden">
     <div id="time-limit-content">
-      <div style="font-size:80px">⏰</div>
-      <h2>Die Surfzeit für heute ist vorbei!</h2>
-      <p>Bitte frag Mama oder Papa wenn du weitersurfen möchtest.</p>
+      <div id="tl-icon" style="font-size:80px">⏰</div>
+      <h2 id="tl-title">Die Surfzeit für heute ist vorbei!</h2>
+      <p id="tl-text">Bitte frag Mama oder Papa wenn du weitersurfen möchtest.</p>
       <button id="btn-time-parent" class="big-btn">🔒 Eltern-PIN eingeben</button>
     </div>
   </div>
@@ -308,6 +308,18 @@
           </div>
           <button class="action-btn" id="btn-save-weekday-limits">✓ Wochentag-Limits speichern</button>
           <p id="weekday-save-msg" class="hidden"></p>
+        </div>
+
+        <div id="schedule-settings">
+          <h4>🌙 Surfzeiten (Uhrzeit)</h4>
+          <p class="hint-text">Nur in diesem Zeitfenster darf gesurft werden. Danach geht FoxiBrowser automatisch in den Pausen-Modus (5 Min. vorher kommt eine Warnung). Die Eltern-PIN auf der Sperrseite gibt bis zum nächsten Morgen frei.</p>
+          <label class="schedule-toggle"><input type="checkbox" id="schedule-enabled"> Surfzeiten aktivieren</label>
+          <div class="schedule-times">
+            <label>Erlaubt ab <input type="time" id="schedule-from" value="07:00"></label>
+            <label>bis <input type="time" id="schedule-until" value="18:00"></label>
+          </div>
+          <button class="action-btn" id="btn-save-schedule">✓ Surfzeiten speichern</button>
+          <p id="schedule-save-msg" class="hidden"></p>
         </div>
       </div>
 

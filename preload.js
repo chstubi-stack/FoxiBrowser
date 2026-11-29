@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld('foxiAPI', {
   clearEmergency: (pin)     => ipcRenderer.invoke('clear-emergency', pin),
   reportView:     (view)    => ipcRenderer.send('report-view', view),
   onEmergencyLock:(cb)      => ipcRenderer.on('emergency-lock', () => cb()),
+  onScheduleLock: (cb)      => ipcRenderer.on('schedule-lock', (_, info) => cb(info || {})),
+  onScheduleUnlock:(cb)     => ipcRenderer.on('schedule-unlock', () => cb()),
+  resetScheduleOverride: () => ipcRenderer.invoke('reset-schedule-override'),
   // App-Version
   getVersion:     ()        => ipcRenderer.invoke('get-version'),
   // Update
